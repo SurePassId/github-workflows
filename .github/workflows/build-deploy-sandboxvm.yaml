@@ -1,21 +1,25 @@
 
-name: Build and deploy to Sandbox Sites
+name: Build and deploy to SANDBOXVM
 
 on:
   workflow_call:
     inputs:
+      SUBMODULE_APP_CLIENT_ID:
+        description: 'GitHub App Client ID used for read-only recursive submodule checkout.'
+        type: string
+        required: true
+      DEPLOYMENT_ENVIRONMENT:
+        description: 'Manual deployment target: alpha, dev, or sandbox. Tag deployments derive the target from the ref.'
+        type: string
+        required: false
+        default: ''
       DEPLOY_APP_NAME:
         description: 'The app name to deploy.'
         type: string
         required: false
         default: ''
-      RUNNER_LABEL:
-        description: 'Runner label; retain validation selection until cutover is approved.'
-        type: string
-        required: false
-        default: 'windows-build-vm-validation'
-    secrets: 
-      GH_ACTIONS_PAT:
+    secrets:
+      SUBMODULE_APP_PRIVATE_KEY:
         required: true
       SANDBOX_VM_USERNAME:
         required: true
@@ -39,32 +43,59 @@ env:
   # Keeps the files/folders in the destination path.
   KEEP_LIST: ''
 
+defaults:
+  run:
+    shell: pwsh
+
 jobs:
   BuildAndDeployToSandboxVM:
-    runs-on: [self-hosted, Windows, '${{ inputs.RUNNER_LABEL }}']
-    defaults:
-      run:
-        shell: pwsh
+    runs-on: [self-hosted, windows-build-vm]
+    timeout-minutes: 45
+    permissions:
+      contents: write
     concurrency:
-      group: sandbox-app-${{ github.repository }}-${{ github.ref_name }}-${{ inputs.DEPLOY_APP_NAME }}
+      group: >-
+        sandboxvm-deploy-${{ github.repository }}-${{
+          github.repository == 'SurePassId/IdentityProvider' && inputs.DEPLOY_APP_NAME || 'default'
+        }}-${{
+          (startsWith(github.ref, 'refs/tags/deploy2alpha-') && 'alpha')
+          || (startsWith(github.ref, 'refs/tags/deploy2dev-') && 'dev')
+          || (startsWith(github.ref, 'refs/tags/deploy2sandbox-') && 'sandbox')
+          || inputs.DEPLOYMENT_ENVIRONMENT || 'invalid' }}
       cancel-in-progress: false
 
     steps:
-      - name: Clean workspace
+      - name: Validate submodule App configuration
+        env:
+          SUBMODULE_APP_CLIENT_ID: ${{ inputs.SUBMODULE_APP_CLIENT_ID }}
         run: |
-          if (Test-Path -Path "${{ github.workspace }}") {
-            Remove-Item -Recurse -Force -Path "${{ github.workspace }}\*"
+          if ([string]::IsNullOrWhiteSpace($env:SUBMODULE_APP_CLIENT_ID)) {
+            Throw "SUBMODULE_APP_CLIENT_ID must contain the GitHub App Client ID."
           }
 
       - name: Setup workflow variables
+        env:
+          DEPLOYMENT_ENVIRONMENT: ${{ inputs.DEPLOYMENT_ENVIRONMENT }}
+          DEPLOY_APP_NAME: ${{ inputs.DEPLOY_APP_NAME }}
         run: |
-          $SiteEnv = ("${{ github.ref }}" -split "/")[-1]
-          if ("alpha", "dev", "sandbox" -notcontains "$SiteEnv") {
-            Throw "Invalid branch: ${{ github.ref }}"
+          $SiteEnv = $env:DEPLOYMENT_ENVIRONMENT
+          if ($env:GITHUB_REF -like 'refs/tags/*') {
+            if ($env:GITHUB_REF -notmatch '^refs/tags/deploy2(?<siteEnv>alpha|dev|sandbox)-.*$') {
+              Throw "Invalid deployment tag: $env:GITHUB_REF"
+            }
+            $TagSiteEnv = $Matches.siteEnv
+            if ($SiteEnv -and $SiteEnv -ne $TagSiteEnv) {
+              Throw "Deployment environment '$SiteEnv' conflicts with tag environment '$TagSiteEnv'."
+            }
+            $SiteEnv = $TagSiteEnv
           }
-          echo "SITE_ENV=$SiteEnv" >> "${{ github.env }}"
+          if ("alpha", "dev", "sandbox" -notcontains $SiteEnv) {
+            Throw "Invalid deployment environment: '$SiteEnv'. Expected alpha, dev, or sandbox; manual branch runs must supply DEPLOYMENT_ENVIRONMENT."
+          }
+          $SiteEnv = $SiteEnv.ToLowerInvariant()
+          echo "SITE_ENV=$SiteEnv" >> "$env:GITHUB_ENV"
 
-          switch ("${{ github.repository }}") {
+          switch ($env:GITHUB_REPOSITORY) {
             "SurePassId/SurePassIdLegacyMfaServer" {
               echo "DOT_NET_TYPE=framework" >> "${{ github.env }}"
               echo "APP_NAME=mfa" >> "${{ github.env }}"
@@ -75,20 +106,18 @@ jobs:
             "SurePassId/SurePassIdApiServer" {
               echo "ENV_NAME=mfa-$SiteEnv" >> "${{ github.env }}"
               echo "DOT_NET_TYPE=core" >> "${{ github.env }}"
-              echo "DOTNET_VERSION=8.0.x" >> "${{ github.env }}"
+              echo "DOTNET_VERSION=10.0.x" >> "${{ github.env }}"
               echo "APP_NAME=api" >> "${{ github.env }}"
               echo "APP_SOLUTION=.\SurePassIdApiServer.sln" >> "${{ github.env }}"
               echo "APP_PROJECT=.\SurePassIdApiServer\SurePassIdApiServer.csproj" >> "${{ github.env }}"
               echo "APP_ASSEMBLY=SurePassIdApiServer.dll" >> "${{ github.env }}"
             }
-            "SurePassId/SurePassIdMfaServer" {
-              echo "ENV_NAME=mfa-$SiteEnv" >> "${{ github.env }}"
-              echo "DOT_NET_TYPE=core" >> "${{ github.env }}"
-              echo "DOTNET_VERSION=8.0.x" >> "${{ github.env }}"
-              echo "APP_NAME=api" >> "${{ github.env }}"
-              echo "APP_SOLUTION=.\SurePassIdApiServer.sln" >> "${{ github.env }}"
-              echo "APP_PROJECT=.\SurePassIdApiServer\SurePassIdApiServer.csproj" >> "${{ github.env }}"
-              echo "APP_ASSEMBLY=SurePassIdApiServer.dll" >> "${{ github.env }}"
+            "SurePassId/SAML2_IdP" {
+              echo "DOT_NET_TYPE=framework" >> "${{ github.env }}"
+              echo "APP_NAME=saml2" >> "${{ github.env }}"
+              echo "APP_SOLUTION=.\SurePassSAML2.sln" >> "${{ github.env }}"
+              echo "APP_PROJECT=.\SurePassIdp\SurePassIdp.csproj" >> "${{ github.env }}"
+              echo "APP_ASSEMBLY=\bin\SurePassSSOIdentityProvider.dll" >> "${{ github.env }}"
             }
             "SurePassId/SurePassIdPushServer" {
               echo "DOT_NET_TYPE=framework" >> "${{ github.env }}"
@@ -101,7 +130,7 @@ jobs:
               echo "DOT_NET_TYPE=core" >> "${{ github.env }}"
               echo "DOTNET_VERSION=8.0.x" >> "${{ github.env }}"
               echo "APP_SOLUTION=.\SurePassIdOidcServer.sln" >> "${{ github.env }}"
-              switch ("${{ inputs.DEPLOY_APP_NAME }}") {
+              switch ($env:DEPLOY_APP_NAME) {
                 "oidc" {
                   echo "CONFIGURATION=Debug" >> "${{ github.env }}"
                   echo "ENV_NAME=Development" >> "${{ github.env }}"
@@ -118,32 +147,55 @@ jobs:
                   echo "APP_ASSEMBLY=SurePassIdOidcClient.dll" >> "${{ github.env }}"
                 }
                 default {
-                  Throw "Invalid app name for SurePassId/IdentityProvider: ${{ inputs.DEPLOY_APP_NAME }}"
+                  Throw "Invalid app name for SurePassId/IdentityProvider: $env:DEPLOY_APP_NAME"
                 }
               }
             }
             default {
-              Throw "Invalid repository: ${{ github.repository }}"
+              Throw "Invalid repository: $env:GITHUB_REPOSITORY"
             }
           }
 
       ##################
       # Checkout code. #
       ##################
+      - name: Mint read-only submodule token
+        id: submodule_token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ inputs.SUBMODULE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SUBMODULE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: |
+            ${{ github.event.repository.name }}
+            SurePassIdDotNetLibs
+            SurePassIdFidoMDS
+          permission-contents: read
+
       - name: Checkout ${{ github.repository }} and submodules
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: 'recursive'
-          token: ${{ secrets.GH_ACTIONS_PAT }}
+          token: ${{ steps.submodule_token.outputs.token }}
           persist-credentials: false
           fetch-depth: 0
+
+      - name: Clean publish directory
+        run: |
+          $PublishPath = Join-Path $env:GITHUB_WORKSPACE 'publish'
+          if (Test-Path -LiteralPath $PublishPath) {
+            if ((Get-Item -LiteralPath $PublishPath).Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+              Throw "Refusing to clean a redirected publish directory: $PublishPath"
+            }
+            Remove-Item -LiteralPath $PublishPath -Recurse -Force
+          }
 
       ########################
       # .NET Framework steps #
       ########################
       - name: Setup MSBuild path
         if: ${{ env.DOT_NET_TYPE == 'framework' }}
-        uses: microsoft/setup-msbuild@v2
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
 
       - name: Restore the solution's NuGet packages.
         if: ${{ env.DOT_NET_TYPE == 'framework' }}
@@ -172,7 +224,9 @@ jobs:
       ###################
       - name: Setup .NET ${{ env.DOTNET_VERSION }}
         if: ${{ env.DOT_NET_TYPE == 'core' }}
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: '${{ runner.temp }}\dotnet'
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
@@ -197,92 +251,257 @@ jobs:
       # Copy envirinment specific files. #
       ####################################
       - name: Copy environment specific files in place.
-        uses: SurePassId/copy-web-env-files@main
+        uses: SurePassId/copy-web-env-files@042023699388269110326b9f1df4abba8cbd2923 # node24
         with:
           deployment-environment: ${{ env.SITE_ENV }}
           path: "${{ env.PUBLISH_DIR }}"
 
-      ##############################
-      # Generate Release Tag Name. #
-      ##############################
+      #####################################
+      # Validate staged repo config files #
+      #####################################
+      - name: Validate staged deployment configuration
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Read-ConfigurationJson {
+            param([string]$Text)
+            try {
+              $jsonOptions = [System.Text.Json.JsonDocumentOptions]::new()
+              $jsonOptions.CommentHandling = [System.Text.Json.JsonCommentHandling]::Skip
+              $jsonOptions.AllowTrailingCommas = $true
+              $document = [System.Text.Json.JsonDocument]::Parse($Text, $jsonOptions)
+              try {
+                function Assert-UniqueProperties {
+                  param($Element)
+                  if ($Element.ValueKind -eq [System.Text.Json.JsonValueKind]::Object) {
+                    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                    foreach ($property in $Element.EnumerateObject()) {
+                      if (-not $names.Add($property.Name) -or $property.Name.Contains(':')) {
+                        throw 'Duplicate or flattened configuration key.'
+                      }
+                      Assert-UniqueProperties $property.Value
+                    }
+                  } elseif ($Element.ValueKind -eq [System.Text.Json.JsonValueKind]::Array) {
+                    foreach ($elementItem in $Element.EnumerateArray()) {
+                      Assert-UniqueProperties $elementItem
+                    }
+                  }
+                }
+                Assert-UniqueProperties $document.RootElement
+                $result = ConvertFrom-Json -InputObject $Text -AsHashtable
+                if ($result -isnot [Collections.IDictionary]) {
+                  throw 'Expected an object.'
+                }
+                return $result
+              } finally {
+                $document.Dispose()
+              }
+            } catch {
+              throw 'Configuration JSON must be an object with unique case-insensitive keys; details suppressed.'
+            }
+          }
+          function Read-ConfigurationXml {
+            param([byte[]]$Bytes, [string]$RootName = 'configuration')
+            $settings = [Xml.XmlReaderSettings]::new()
+            $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+            $settings.XmlResolver = $null
+            $stream = [IO.MemoryStream]::new($Bytes, $false)
+            try {
+              $reader = [Xml.XmlReader]::Create($stream, $settings)
+              try {
+                $document = [Xml.XmlDocument]::new()
+                $document.XmlResolver = $null
+                $document.Load($reader)
+                if ($document.DocumentElement.Name -cne $RootName -or
+                    $document.SelectNodes('//@configSource | //appSettings/@file | //@configProtectionProvider').Count) {
+                  throw 'Configuration must be self-contained.'
+                }
+                return ,$document
+              } finally {
+                $reader.Dispose()
+              }
+            } catch {
+              throw 'IIS configuration must be valid, self-contained XML without DTDs or encrypted/external sections; details suppressed.'
+            } finally {
+              $stream.Dispose()
+            }
+          }
+          function Assert-PublishPath {
+            param([string]$Path)
+            $cursor = [IO.Path]::GetFullPath($Path)
+            while ($cursor) {
+              $item = Get-Item -LiteralPath $cursor -Force
+              if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw 'Reparse point in publish path.'
+              }
+              $cursor = [IO.Path]::GetDirectoryName($cursor)
+            }
+            foreach ($item in (Get-ChildItem -LiteralPath $Path -Recurse -Force)) {
+              if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw 'Reparse point in published content.'
+              }
+            }
+          }
+          Assert-PublishPath $env:PUBLISH_DIR
+          if ([IO.Path]::GetFullPath($env:PUBLISH_DIR).TrimEnd('\') -ine
+              [IO.Path]::Combine($env:GITHUB_WORKSPACE, 'publish').TrimEnd('\')) {
+            throw 'Configuration validation must use the owned workspace publish directory.'
+          }
+          if ($env:SITE_ENV -cnotin @('alpha', 'dev', 'sandbox')) {
+            throw 'Invalid configuration environment.'
+          }
+          $webConfigPath = Join-Path $env:PUBLISH_DIR 'web.config'
+          if (-not (Test-Path -LiteralPath $webConfigPath -PathType Leaf) -or
+              (Get-Item -LiteralPath $webConfigPath).Length -eq 0) {
+            throw "Published web.config is missing or empty. Ensure environment-files/$($env:SITE_ENV)/web.config exists in the repository."
+          }
+          if ($env:APP_NAME -in @('api', 'mfa', 'saml2')) {
+            if ($env:KEEP_LIST) {
+              throw 'API/MFA/SAML2 deployments use repository configuration; keep-list retention is forbidden.'
+            }
+            $configuration = Read-ConfigurationXml ([IO.File]::ReadAllBytes($webConfigPath))
+            if ($env:APP_NAME -eq 'mfa') {
+              $appSettings = @{}
+              foreach ($setting in $configuration.SelectNodes('/configuration/appSettings/add')) {
+                $settingKey = $setting.GetAttribute('key')
+                if ($appSettings.ContainsKey($settingKey)) {
+                  throw 'Duplicate MFA appSettings key.'
+                }
+                $appSettings[$settingKey] = $setting.GetAttribute('value')
+              }
+            } elseif ($env:APP_NAME -eq 'api') {
+              $environmentSettings = @($configuration.SelectNodes('//aspNetCore/environmentVariables/environmentVariable') |
+                Where-Object { $_.GetAttribute('name') -in @('ASPNETCORE_ENVIRONMENT', 'DOTNET_ENVIRONMENT') })
+              if (-not $environmentSettings.Count -or @($environmentSettings |
+                  Where-Object { $_.GetAttribute('value') -cne "mfa-$env:SITE_ENV" }).Count) {
+                throw 'Published API IIS environment must match the selected mfa-environment.'
+              }
+              $utf8 = [Text.UTF8Encoding]::new($false, $true)
+              $baseSettings = Read-ConfigurationJson ([IO.File]::ReadAllText((Join-Path $env:PUBLISH_DIR 'appsettings.json')))
+              $environmentConfigPath = Join-Path $env:PUBLISH_DIR "appsettings.mfa-$env:SITE_ENV.json"
+              $envJsonSettings = Read-ConfigurationJson ([IO.File]::ReadAllText($environmentConfigPath))
+              $null = Read-ConfigurationXml ([IO.File]::ReadAllBytes((Join-Path $env:PUBLISH_DIR 'logging.config'))) 'log4net'
+              # Normalize JSON without comments/trailing commas so Windows PowerShell 5.1 on sandbox-app validates it cleanly.
+              [IO.File]::WriteAllBytes((Join-Path $env:PUBLISH_DIR 'appsettings.json'),
+                $utf8.GetBytes(($baseSettings | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop)))
+              [IO.File]::WriteAllBytes($environmentConfigPath,
+                $utf8.GetBytes(($envJsonSettings | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop)))
+              $localConfigPath = Join-Path $env:PUBLISH_DIR 'appsettings.local.json'
+              if (Test-Path -LiteralPath $localConfigPath -PathType Leaf) {
+                $localSettings = Read-ConfigurationJson ([IO.File]::ReadAllText($localConfigPath))
+                [IO.File]::WriteAllBytes($localConfigPath,
+                  $utf8.GetBytes(($localSettings | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop)))
+              }
+              foreach ($settingsFile in (Get-ChildItem -LiteralPath $env:PUBLISH_DIR -Filter 'appsettings.*.json' -File)) {
+                if ($settingsFile.Name -cnotin @('appsettings.local.json', "appsettings.mfa-$env:SITE_ENV.json")) {
+                  Remove-Item -LiteralPath $settingsFile.FullName -Force
+                }
+              }
+            }
+          }
+          Write-Host "Validated staged repository configuration for $env:APP_NAME/$env:SITE_ENV."
+
       - name: Generate Release Tag Name
         if: ${{ env.TAG_REPOSITORY == 'true' }}
         run: |
-          $assembly = [System.Reflection.Assembly]::LoadFile("${{ env.PUBLISH_DIR }}\${{ env.APP_ASSEMBLY }}")
-          $version = $assembly.GetName().Version
-          echo "APP_TAG_NAME=${{ env.SITE_ENV }}-$version" >> "${{ github.env }}"
+          $assemblyPath = Join-Path $env:PUBLISH_DIR $env:APP_ASSEMBLY.TrimStart([char]'\')
+          if (-not (Test-Path -LiteralPath $assemblyPath -PathType Leaf)) {
+            Throw "Expected published assembly was not found: $assemblyPath"
+          }
+          $version = [System.Reflection.AssemblyName]::GetAssemblyName($assemblyPath).Version
+          echo "APP_TAG_NAME=$($env:SITE_ENV)-$version" >> "$env:GITHUB_ENV"
 
       #######################################
-      # Tag the commit with the release tag #
+      # Check the release tag before deploy #
       #######################################
-      - name: Tag the commit with the release tag
-        uses: actions/github-script@v7
+      - name: Check release tag before deployment
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         if: ${{ env.TAG_REPOSITORY == 'true' }}
         with:
           script: |
-            const {APP_TAG_NAME} = process.env          
-            github.rest.git.createRef({
+            const tagName = process.env.APP_TAG_NAME;
+            let existing;
+            try {
+              existing = await github.rest.git.getRef({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                ref: `refs/tags/${APP_TAG_NAME}`,
-                sha: context.sha
-            })
+                ref: `tags/${tagName}`
+              });
+            } catch (err) {
+              if (err.status !== 404) {
+                throw err;
+              }
+              core.info(`Release tag ${tagName} is available.`);
+              return;
+            }
+            let target = existing.data.object;
+            while (target.type === 'tag') {
+              const annotated = await github.rest.git.getTag({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                tag_sha: target.sha
+              });
+              target = annotated.data.object;
+            }
+            if (target.type !== 'commit' || target.sha !== context.sha) {
+              throw new Error(`Release tag ${tagName} already points to ${target.sha}, not ${context.sha}. Increment the application version before deploying.`);
+            }
+            core.info(`Release tag ${tagName} already identifies this commit.`);
 
-      # Deploy through the restricted endpoint, not the default remoting endpoint.
-      - name: Deploy ${{ env.APP_NAME }}-${{ env.SITE_ENV }} through the Sandbox endpoint
-        env:
-          SANDBOX_DEPLOY_USERNAME: ${{ secrets.SANDBOX_VM_USERNAME }}
-          SANDBOX_DEPLOY_PASSWORD: ${{ secrets.SANDBOX_VM_PASSWORD }}
-          SANDBOX_DEPLOY_HOSTNAME: ${{ secrets.SANDBOX_VM_HOSTNAME }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:SANDBOX_DEPLOY_HOSTNAME -ine 'SANDBOX-APP' -or
-            $env:SANDBOX_DEPLOY_USERNAME -ine 'SANDBOX-APP\github-deploy') {
-            throw 'Deployment secrets must select SANDBOX-APP and its dedicated github-deploy account.'
-          }
-          if ([string]::IsNullOrWhiteSpace($env:SANDBOX_DEPLOY_PASSWORD)) {
-            throw 'Sandbox deployment password is missing.'
-          }
-          $siteName = "$env:APP_NAME-$env:SITE_ENV.surepassid.com"
-          $packagePath = Join-Path $env:TEMP ("sandbox-deploy-" + [guid]::NewGuid().ToString('N') + '.zip')
-          $session = $null
-          $proxyModule = $null
-          $uploadId = $null
-          $stream = $null
-          try {
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            [System.IO.Compression.ZipFile]::CreateFromDirectory($env:PUBLISH_DIR, $packagePath, 'Optimal', $false)
-            $hash = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash
-            $securePassword = ConvertTo-SecureString $env:SANDBOX_DEPLOY_PASSWORD -AsPlainText -Force
-            $credential = [System.Management.Automation.PSCredential]::new($env:SANDBOX_DEPLOY_USERNAME, $securePassword)
-            Remove-Item Env:\SANDBOX_DEPLOY_PASSWORD
-            $session = New-PSSession -ComputerName $env:SANDBOX_DEPLOY_HOSTNAME `
-              -ConfigurationName 'SurePassID.SandboxDeploy' -Authentication Negotiate -Credential $credential
-            $commands = 'New-SandboxUpload', 'Add-SandboxUploadChunk', 'Complete-SandboxDeployment', 'Remove-SandboxUpload'
-            $proxyModule = Import-PSSession -Session $session -CommandName $commands -Prefix Remote -DisableNameChecking
-            $uploadId = New-RemoteSandboxUpload -SiteName $siteName
-            $stream = [System.IO.File]::OpenRead($packagePath)
-            if ($stream.Length -gt 4GB) { throw 'Package exceeds the endpoint upload limit of 4 GiB.' }
-            $buffer = [byte[]]::new(192KB)
-            $offset = 0L
-            while (($count = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
-              $base64 = [Convert]::ToBase64String($buffer, 0, $count)
-              $received = Add-RemoteSandboxUploadChunk -UploadId $uploadId -Offset $offset -Base64 $base64
-              $offset += $count
-              if ([long]$received -ne $offset) { throw 'Endpoint upload acknowledgement mismatch.' }
+      #############################
+      # Deploy files to sandboxvm #
+      #############################
+      - name: Deploy ${{ env.APP_NAME }}-${{ env.SITE_ENV }}.surepassid.com
+        uses: SurePassId/github-workflows/.github/actions/deploy-iis-site@035aafcec81af492af217d3d601e78a4f34b7c91
+        with:
+          computer-name: ${{ secrets.SANDBOX_VM_HOSTNAME }}
+          username: ${{ secrets.SANDBOX_VM_USERNAME }}
+          password: ${{ secrets.SANDBOX_VM_PASSWORD }}
+          site-env: ${{ env.SITE_ENV }}
+          app-name: ${{ env.APP_NAME }}
+          source-path: ${{ env.PUBLISH_DIR }}
+          app-assembly: ${{ env.APP_ASSEMBLY }}
+          run-id: ${{ github.run_id }}-${{ github.run_attempt }}
+          keep-list: ${{ env.KEEP_LIST }}
+
+      - name: Tag the successfully deployed commit
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        if: ${{ env.TAG_REPOSITORY == 'true' }}
+        with:
+          script: |
+            const tagName = process.env.APP_TAG_NAME;
+            try {
+              try {
+                await github.rest.git.createRef({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  ref: `refs/tags/${tagName}`,
+                  sha: context.sha
+                });
+                core.info(`Created ${tagName} for the successfully deployed commit.`);
+                return;
+              } catch (err) {
+                if (err.status !== 422) {
+                  throw err;
+                }
+              }
+              const existing = await github.rest.git.getRef({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ref: `tags/${tagName}`
+              });
+              let target = existing.data.object;
+              while (target.type === 'tag') {
+                const annotated = await github.rest.git.getTag({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  tag_sha: target.sha
+                });
+                target = annotated.data.object;
+              }
+              if (target.type !== 'commit' || target.sha !== context.sha) {
+                throw new Error(`Release tag ${tagName} conflicts with ${target.sha}.`);
+              }
+              core.info(`Release tag ${tagName} already identifies the successfully deployed commit.`);
+            } catch (err) {
+              throw new Error(`Deployment succeeded, but release tagging failed: ${err.message}`, { cause: err });
             }
-            $stream.Dispose()
-            $stream = $null
-            $result = Complete-RemoteSandboxDeployment -UploadId $uploadId -Sha256 $hash
-            $result | Select-Object SiteName, Destination, Backup, State | Format-List
-          } finally {
-            if ($stream) { $stream.Dispose() }
-            if ($uploadId -and $session -and $session.State -eq 'Opened' -and $proxyModule) {
-              try { Remove-RemoteSandboxUpload -UploadId $uploadId }
-              catch { Write-Warning "Remote staging cleanup failed for upload ${uploadId}: $_" }
-            }
-            if ($proxyModule) { Remove-Module $proxyModule }
-            if ($session) { Remove-PSSession $session }
-            if (Test-Path -LiteralPath $packagePath) { Remove-Item -LiteralPath $packagePath -Force }
-            Remove-Item Env:\SANDBOX_DEPLOY_PASSWORD -ErrorAction SilentlyContinue
-          }
