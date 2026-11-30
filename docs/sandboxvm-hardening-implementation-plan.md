@@ -8,9 +8,12 @@ Remaining-work checklist refreshed: 2026-11-09.
 > environment-specific configuration comes from each application repository
 > (`environment-files/<env>/`), not `SANDBOX_CONFIGURATION_*` secret bundles.
 > `site.lic` may live outside the deployment folder via application configuration.
-> HTTP health checks are deferred: SandboxDeployment v2.1.0 stops, backs up,
-> replaces and starts the site, with unchanged journaled rollback, but neither
-> requires a healthy baseline nor probes health. SAML2 is added, and MFA's four
+> HTTP health checks are intentionally disabled for sandbox/dev (decided
+> 2026-11-30): a failed health check must not roll back a deployment, because
+> the failed release is needed to research the problem. SandboxDeployment v2.1.0
+> stops, backs up, replaces and starts the site, with unchanged journaled rollback
+> for stop/backup/replace/start failures, but neither requires a healthy baseline
+> nor probes health. Do not reintroduce health gating for these environments. SAML2 is added, and MFA's four
 > known virtual directories are allowlisted. Server v2.1.0 and the action are at
 > `035aafcec81af492af217d3d601e78a4f34b7c91`; v2.1.0 is not yet installed on
 > sandbox-app and callers are not yet repinned.
