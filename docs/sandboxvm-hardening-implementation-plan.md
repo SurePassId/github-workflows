@@ -137,7 +137,8 @@ The module only deploys the sites in `Get-SandboxSiteMap`
 use its own pool with the same name, have no child applications, and have only
 allowlisted virtual directories. MFA allows `/.well-known`
 (`E:\iis_sites\well-known-common\<env>`) and three `*-ota-provision`
-subfolders.
+subfolders. API (.NET) pools run with Load User Profile enabled so ASP.NET Core
+data protection keys persist across recycles.
 
 ## Failures and recovery
 
@@ -149,6 +150,9 @@ subfolders.
   -UploadId <id> -ExpectedJournalSha256 <hash>` on `sandbox-app`.
 - A cancelled run can leave an upload folder in the staging folder. Confirm no
   deployment is running, then remove that folder.
+- `<site>.lock` and `<upload id>.upload.lock` files in the staging folder are
+  persistent lock anchors; one upload lock is added per upload. They are empty
+  and harmless. Delete upload locks only when nothing is deploying.
 - Each deployment leaves a backup zip next to the site. Remove old backups
   manually.
 - `appcmd list wp` returns exit code 1 with an empty `<appcmd>` element when a
@@ -179,5 +183,3 @@ The suites use mocks and fixtures; they do not touch IIS or WinRM.
   `sandbox-app`.
 - MFA code paths that ignore `MfaServerLicence.FilePath` still read or write
   `bin\site.lic` (license monitor, About → License update, `default2.aspx`).
-- .NET app pools without a loaded user profile keep ASP.NET Core data
-  protection keys in memory only.
