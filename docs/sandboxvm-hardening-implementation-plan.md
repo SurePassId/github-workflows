@@ -176,6 +176,12 @@ The suites use mocks and fixtures; they do not touch IIS or WinRM.
 
 ## Open items
 
+- Public DNS for some `*-<env>.surepassid.com` names still points to the old
+  Azure `sandboxvm`. `sandbox-app` has `hosts` entries for all of them, so
+  requests made on the server (for example MFA → API, SAML2 → MFA) stay local.
+  Requests from anywhere else, including the GitHub runner's Postman tests,
+  follow public DNS until it is switched.
+
 - Replace the invalid `POSTMAN_API_KEY` (API alpha Postman tests fail at login).
 - About 40 old branches of PushServer, IdentityProvider and older MFA/API
   callers reference this workflow `@main`. They fail fast on the missing
