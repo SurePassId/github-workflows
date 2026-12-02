@@ -152,7 +152,8 @@ try {
             Assert-Test ($moduleInfo.ExportedFunctions.Count -eq 6) 'Six exports only.'
             $role = Import-PowerShellDataFile -LiteralPath (Join-Path $moduleInfo.ModuleBase 'RoleCapabilities\SurePassIDSiteDeployer.psrc')
             Assert-Test ($role.ModulesToImport.Count -eq 1 -and $role.ModulesToImport[0] -ceq
-                'C:\Program Files\WindowsPowerShell\Modules\SiteDeployment\1.0.0\SiteDeployment.psd1') 'Role pins the exact versioned manifest.'
+                "C:\Program Files\WindowsPowerShell\Modules\SiteDeployment\$($moduleInfo.Version)\SiteDeployment.psd1") 'Role pins the exact versioned manifest.'
+            Assert-Test ($script:ModuleVersion -ceq [string]$moduleInfo.Version) 'Receipt version matches the manifest.'
             Assert-Test ($role.VisibleFunctions.Count -eq 6 -and $role.VisibleExternalCommands.Count -eq 0 -and $role.VisibleCmdlets.Count -eq 0) 'No role expansion.'
             foreach ($functionName in $role.VisibleFunctions) {
                 Assert-Test ($moduleInfo.ExportedFunctions.ContainsKey($functionName)) "Role function $functionName is exported."

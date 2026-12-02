@@ -6,9 +6,10 @@ $originalModulePath = $env:PSModulePath
 $expectedFunctions = @('New-SiteUpload', 'Add-SiteUploadChunk', 'Complete-SiteDeployment',
     'Remove-SiteUpload', 'Get-SiteBackup', 'Restore-SiteDeployment')
 try {
+    $version = [string](Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'SiteDeployment\SiteDeployment.psd1')).ModuleVersion
     $modulePath = Join-Path $fixture 'Modules'
     $moduleRoot = Join-Path $modulePath 'SiteDeployment'
-    $versionPath = Join-Path $moduleRoot '1.0.0'
+    $versionPath = Join-Path $moduleRoot $version
     $rolesPath = Join-Path $moduleRoot 'RoleCapabilities'
     $null = [IO.Directory]::CreateDirectory($versionPath)
     $null = [IO.Directory]::CreateDirectory($rolesPath)
@@ -19,7 +20,7 @@ try {
     $roleName = 'SiteInitializationProbe' + [guid]::NewGuid().ToString('N')
     $roleContent = [IO.File]::ReadAllText(
         (Join-Path $PSScriptRoot 'SiteDeployment\RoleCapabilities\SurePassIDSiteDeployer.psrc')).Replace(
-        'C:\Program Files\WindowsPowerShell\Modules\SiteDeployment\1.0.0\SiteDeployment.psd1', $manifestPath)
+        'C:\Program Files\WindowsPowerShell\Modules\SiteDeployment\' + $version + '\SiteDeployment.psd1', $manifestPath)
     [IO.File]::WriteAllText((Join-Path $rolesPath "$roleName.psrc"), $roleContent)
     $configPath = Join-Path $fixture 'Probe.pssc'
     New-PSSessionConfigurationFile -Path $configPath -SessionType RestrictedRemoteServer `
@@ -58,6 +59,24 @@ try {
     } finally {
         $runspace.Dispose()
     }
+
+    # Module code may call only commands the restricted session actually loads. Commands that Windows
+    # PowerShell 5.1 implements as script functions (Import-PowerShellDataFile, Get-FileHash, ...) are not.
+    $moduleAst = [Management.Automation.Language.Parser]::ParseFile(
+        (Join-Path $PSScriptRoot 'SiteDeployment\SiteDeployment.psm1'), [ref]$null, [ref]$null)
+    $defined = @($moduleAst.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) |
+            ForEach-Object Name)
+    $used = @($moduleAst.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true) |
+            ForEach-Object { $_.GetCommandName() } | Where-Object { $_ } | Sort-Object -Unique)
+    $available = @($state.Commands | ForEach-Object Name)
+    # Loaded at run time by the module itself with Import-Module WebAdministration.
+    $webAdministration = @('Get-Website', 'Get-WebApplication', 'Get-WebVirtualDirectory')
+    $external = @($used | Where-Object { $_ -notin $defined })
+    $missing = @($external | Where-Object { $_ -notin $available -and $_ -notin $webAdministration })
+    if ($missing.Count) {
+        throw "Module calls commands the restricted session does not load: $($missing -join ', ')"
+    }
+    Write-Host "PASS every command the module calls ($($external.Count) external) exists in the restricted session."
     Write-Host 'PASS exact-path import opens a constrained runspace with the six site functions and nothing else administrative.'
     Write-Host 'RESULT: 1 native constrained-runspace initialization test passed; no WinRM, upload or IIS operation.'
 } finally {

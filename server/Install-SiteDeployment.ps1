@@ -9,7 +9,10 @@ param(
     [ValidatePattern('^\d{1,3}(\.\d{1,3}){3}$')]
     [string]$AllowFromAddress,
     # Replace only the installed site table; the module and endpoint are left as they are.
-    [switch]$UpdateSiteTable
+    [switch]$UpdateSiteTable,
+    # Install this package's module version next to the installed one and switch the endpoint to it.
+    # The installed site table is carried over. No WinRM restart is needed.
+    [switch]$Upgrade
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -263,6 +266,43 @@ function Add-InstallFirewallRule {
     }
 }
 
+function Invoke-SiteUpgrade {
+    param([string]$Package, [string]$ModuleRoot, [string]$VersionPath, [string]$StagingRoot,
+        [string]$ConfigurationPath, [string]$Principal)
+    $roleTarget = Join-Path $ModuleRoot "RoleCapabilities\$script:RoleName.psrc"
+    if (-not (Test-Path -LiteralPath $roleTarget -PathType Leaf)) {
+        throw 'SiteDeployment is not installed; run the installer without -Upgrade first.'
+    }
+    $previousManifest = [string]@((Import-PowerShellDataFile -LiteralPath $roleTarget).ModulesToImport)[0]
+    $previousVersionPath = Split-Path -Parent $previousManifest
+    $previousTable = Join-Path $previousVersionPath 'SiteTable.psd1'
+    if ($previousVersionPath.TrimEnd('\') -ieq $VersionPath.TrimEnd('\')) {
+        throw "SiteDeployment $(Split-Path -Leaf $VersionPath) is already the active version."
+    }
+    if (-not (Test-Path -LiteralPath $previousTable -PathType Leaf)) {
+        throw "The installed site table $previousTable is missing."
+    }
+    if (Test-Path -LiteralPath $VersionPath) {
+        throw "$VersionPath already exists from an earlier attempt; delete it and run the upgrade again."
+    }
+    $null = New-Item -ItemType Directory -Path $VersionPath
+    Copy-Item -LiteralPath (Join-Path $Package 'SiteDeployment.psd1') -Destination $VersionPath
+    Copy-Item -LiteralPath (Join-Path $Package 'SiteDeployment.psm1') -Destination $VersionPath
+    Copy-Item -LiteralPath $previousTable -Destination (Join-Path $VersionPath 'SiteTable.psd1')
+    $savedRole = Join-Path $StagingRoot ("$script:RoleName." + [datetime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '.psrc')
+    Copy-Item -LiteralPath $roleTarget -Destination $savedRole
+    Copy-Item -LiteralPath (Join-Path $Package "RoleCapabilities\$script:RoleName.psrc") -Destination $roleTarget -Force
+    try {
+        Assert-InstallRoleDiscovery $ConfigurationPath $Principal
+    } catch {
+        $failure = $_.Exception.Message
+        Copy-Item -LiteralPath $savedRole -Destination $roleTarget -Force
+        Remove-Item -LiteralPath $VersionPath -Recurse -Force
+        throw "The upgraded endpoint did not load ($failure). The previous version is still active."
+    }
+    return Split-Path -Leaf $previousVersionPath
+}
+
 function Invoke-SiteInstall {
     $manifestPath = Join-Path $PackageRoot 'SiteDeployment.psd1'
     if (-not $SiteTablePath) {
@@ -310,11 +350,25 @@ function Invoke-SiteInstall {
         return
     }
 
+    if ($Upgrade) {
+        $endpoint = Get-PSSessionConfiguration -Name $script:EndpointName -ErrorAction SilentlyContinue
+        if (-not $endpoint) {
+            throw "Endpoint $script:EndpointName is not registered; run the installer without -Upgrade first."
+        }
+        if ($PSCmdlet.ShouldProcess($env:COMPUTERNAME, "Upgrade SiteDeployment to $version")) {
+            $previous = Invoke-SiteUpgrade $PackageRoot $moduleRoot $versionPath $stagingRoot $endpoint.ConfigFilePath "$($table.ComputerName)\$DeployUser"
+            Write-Host ''
+            Write-Host "Upgraded SiteDeployment from $previous to $version; the installed site table was kept." -ForegroundColor Green
+            Write-Host "New sessions use $version. No WinRM restart is needed. The old $previous folder can be deleted later."
+        }
+        return
+    }
+
     if (Test-Path -LiteralPath $versionPath) {
-        throw "$versionPath already exists. Use -UpdateSiteTable to change sites, or remove the old installation first."
+        throw "$versionPath already exists. Use -UpdateSiteTable to change sites, or -Upgrade to install a newer version."
     }
     if (Get-PSSessionConfiguration -Name $script:EndpointName -ErrorAction SilentlyContinue) {
-        throw "Endpoint $script:EndpointName is already registered."
+        throw "Endpoint $script:EndpointName is already registered. Use -Upgrade to install a newer version."
     }
     if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, "Install SiteDeployment $version and register $script:EndpointName")) {
         return
