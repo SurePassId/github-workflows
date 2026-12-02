@@ -1,0 +1,51 @@
+name: Deploy site
+description: Publish, preview, restore or list backups of a static site through the restricted SiteDeployment JEA endpoint.
+inputs:
+  computer-name:
+    description: WinRM computer name of the target server
+    required: true
+  username:
+    description: Endpoint account (COMPUTER\github-deploy)
+    required: true
+  password:
+    description: Endpoint account password
+    required: true
+  site-name:
+    description: Site name from the server's site table, for example docs
+    required: true
+  run-id:
+    description: Numeric GitHub run ID, a hyphen, and the numeric attempt
+    required: true
+  source-path:
+    description: Absolute path of the generated site to publish. Not used for restore.
+    required: false
+    default: ''
+  dry-run:
+    description: "'true' to report what a publish would copy, update and delete without changing the site"
+    required: false
+    default: 'false'
+  upload-only:
+    description: "'true' to test the transfer and remove the upload without publishing"
+    required: false
+    default: 'false'
+  restore:
+    description: "Empty to publish; otherwise 'list', 'previous', or a backup name such as docs_2026-12-02_153000.zip"
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Deploy through the restricted site endpoint
+      shell: pwsh
+      env:
+        SITE_COMPUTER_NAME: ${{ inputs.computer-name }}
+        SITE_USERNAME: ${{ inputs.username }}
+        SITE_PASSWORD: ${{ inputs.password }}
+        SITE_NAME: ${{ inputs.site-name }}
+        SITE_RUN_ID: ${{ inputs.run-id }}
+        SITE_SOURCE_PATH: ${{ inputs.source-path }}
+        SITE_DRY_RUN: ${{ inputs.dry-run }}
+        SITE_UPLOAD_ONLY: ${{ inputs.upload-only }}
+        SITE_RESTORE: ${{ inputs.restore }}
+      run: |
+        & (Join-Path $env:GITHUB_ACTION_PATH 'Deploy-Site.ps1')
