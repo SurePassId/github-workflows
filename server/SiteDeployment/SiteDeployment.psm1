@@ -2,7 +2,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
-$script:ModuleVersion = '1.0.0'
+$script:ModuleVersion = '1.0.1'
 $script:BackupKeepCount = 3
 $script:SiteModes = @('StaticMirror')
 $script:SiteNamePattern = '^[a-z0-9][a-z0-9-]{0,39}$'
@@ -87,12 +87,29 @@ function ConvertTo-SiteDefinition {
     }
 }
 
+function Read-SiteDataFile {
+    # Import-PowerShellDataFile is a script function in Windows PowerShell 5.1, which a restricted
+    # JEA session does not load, so parse the data file the same way it does.
+    param([string]$Path)
+    $parseErrors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$parseErrors)
+    if ($parseErrors.Count -gt 0) {
+        throw "The site table is not valid: $($parseErrors[0].Message)"
+    }
+    $statements = @($ast.EndBlock.Statements)
+    $data = $ast.Find({ param($node) $node -is [Management.Automation.Language.HashtableAst] }, $false)
+    if ($statements.Count -ne 1 -or $null -eq $data) {
+        throw 'The site table must contain exactly one hashtable.'
+    }
+    return $data.SafeGetValue()
+}
+
 function Read-SiteTable {
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         throw 'The site table is not installed. Run Install-SiteDeployment.ps1.'
     }
-    $data = Import-PowerShellDataFile -LiteralPath $Path
+    $data = Read-SiteDataFile $Path
     if ([string]$data['ComputerName'] -notmatch '^[A-Za-z0-9-]{1,15}$') {
         throw 'The site table needs a ComputerName.'
     }

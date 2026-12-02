@@ -110,6 +110,55 @@ try {
         $script:freeBytes = 1
         Assert-Test (@(Get-InstallProblems $script:table 'github-deploy').Count -eq 3) 'Three problems at once.'
     }
+    $script:upgradeRoot = Join-Path $script:fixture 'upgrade'
+    function New-UpgradeFixture {
+        if (Test-Path -LiteralPath $script:upgradeRoot) {
+            Remove-Item -LiteralPath $script:upgradeRoot -Recurse -Force
+        }
+        $script:moduleRoot = Join-Path $script:upgradeRoot 'Modules\SiteDeployment'
+        $script:staging = Join-Path $script:upgradeRoot 'staging'
+        $oldVersion = Join-Path $script:moduleRoot '1.0.0'
+        $null = New-Item -ItemType Directory -Path $oldVersion, (Join-Path $script:moduleRoot 'RoleCapabilities'), $script:staging
+        [IO.File]::WriteAllText((Join-Path $oldVersion 'SiteTable.psd1'), '@{ Installed = $true }')
+        [IO.File]::WriteAllText((Join-Path $script:moduleRoot 'RoleCapabilities\SurePassIDSiteDeployer.psrc'),
+            "@{ ModulesToImport = @('$oldVersion\SiteDeployment.psd1') }")
+        $script:package = Join-Path $PSScriptRoot 'SiteDeployment'
+        $script:newVersion = Join-Path $script:moduleRoot '1.0.1'
+    }
+    Test-Case 'upgrade installs the new version beside the old one, keeps the installed site table, and swaps the role' {
+        New-UpgradeFixture
+        function Assert-InstallRoleDiscovery { param($ConfigurationPath, $Principal) }
+        $previous = Invoke-SiteUpgrade $script:package $script:moduleRoot $script:newVersion $script:staging 'endpoint.pssc' 'PRODUCT-SUP-01\github-deploy'
+        Assert-Test ($previous -ceq '1.0.0') 'Previous version reported.'
+        Assert-Test ((Get-Content -LiteralPath (Join-Path $script:newVersion 'SiteTable.psd1') -Raw) -match 'Installed') 'Installed table carried over.'
+        Assert-Test ((Test-Path (Join-Path $script:newVersion 'SiteDeployment.psm1')) -and (Test-Path (Join-Path $script:moduleRoot '1.0.0'))) 'Both versions present.'
+        $role = Get-Content -LiteralPath (Join-Path $script:moduleRoot 'RoleCapabilities\SurePassIDSiteDeployer.psrc') -Raw
+        Assert-Test ($role -match '\\1\.0\.1\\SiteDeployment\.psd1') 'Role points to the new version.'
+        Assert-Test (@(Get-ChildItem -LiteralPath $script:staging -Filter 'SurePassIDSiteDeployer.*.psrc').Count -eq 1) 'Old role saved.'
+    }
+    Test-Case 'a failed upgrade restores the previous role and removes the new version' {
+        New-UpgradeFixture
+        function Assert-InstallRoleDiscovery { param($ConfigurationPath, $Principal); throw 'role did not load' }
+        $caught = $null
+        try {
+            Invoke-SiteUpgrade $script:package $script:moduleRoot $script:newVersion $script:staging 'endpoint.pssc' 'PRODUCT-SUP-01\github-deploy'
+        } catch {
+            $caught = $_.Exception.Message
+        }
+        Assert-Test ($caught -match 'previous version is still active') "Failure reported: $caught"
+        $role = Get-Content -LiteralPath (Join-Path $script:moduleRoot 'RoleCapabilities\SurePassIDSiteDeployer.psrc') -Raw
+        Assert-Test ($role -match '\\1\.0\.0\\SiteDeployment\.psd1' -and -not (Test-Path -LiteralPath $script:newVersion)) 'Rolled back.'
+    }
+    Test-Case 'upgrade refuses when the package version is already active' {
+        New-UpgradeFixture
+        $caught = $null
+        try {
+            Invoke-SiteUpgrade $script:package $script:moduleRoot (Join-Path $script:moduleRoot '1.0.0') $script:staging 'endpoint.pssc' 'x'
+        } catch {
+            $caught = $_.Exception.Message
+        }
+        Assert-Test ($caught -match 'already the active version') "Refused: $caught"
+    }
     Write-Host "RESULT: $script:passed installer readiness tests passed; no system changes made."
 } finally {
     if ([IO.Path]::GetDirectoryName($script:fixture) -ieq [IO.Path]::GetTempPath().TrimEnd('\') -and
