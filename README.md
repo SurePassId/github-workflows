@@ -23,6 +23,7 @@ This repository contains workflow templates that are called from other SurePassI
 | ----------------------------- | ---------------------------- | ---------------------- |
 | `deploy-to-app-service.yaml`  | Azure App Service deployment | Azure Cloud            |
 | `build-deploy-sandboxvm.yaml` | Complete build and deploy    | Self-hosted Windows VM |
+| [deploy-site](.github/actions/deploy-site/action.yaml) (composite action) | Static-site publish, dry run, upload test, restore and backup listing through the `SiteDeployment` endpoint | `PRODUCT-SUP-01` (`docs.surepassid.com`) |
 
 ### Testing Workflows
 
@@ -38,6 +39,10 @@ The workflows automatically detect the calling repository and configure build pa
 - **SurePassId/SurePassIdMfaServer** - .NET 8 MFA API Server
 - **SurePassId/SurePassIdPushServer** - .NET Framework Push Server
 - **SurePassId/IdentityProvider** - .NET 8 OIDC Server (multi-app support)
+
+The `deploy-site` action is called explicitly, pinned to a commit SHA, by:
+
+- **SurePassID-Marketing/Product-Documentation** - publishes and restores `docs.surepassid.com`
 
 ## Environment Strategy
 
@@ -163,6 +168,14 @@ Configure these organization/repository secrets for workflows to function:
 
 The existing secret names and workflow filename are retained for caller compatibility. Replace their old VM values before running this workflow; never put secret values in YAML. Use only trusted calling workflows and repositories. The workflow defaults to the validation runner label; select `windows-build-vm` through `RUNNER_LABEL` only after cutover approval.
 
+### Site Deployment Credentials
+
+Set in the caller's protected deployment environment (`docs-production` for Product-Documentation), never at organization level:
+
+- `SITE_DEPLOY_USERNAME` - `PRODUCT-SUP-01\github-deploy`
+- `SITE_DEPLOY_PASSWORD` - that account's password; unrelated to the `SANDBOX-APP` account
+- `SITE_DEPLOY_HOST` (variable) - `product-sup-01-ovh.surepassid.com`
+
 ### API Testing
 
 - `POSTMAN_API_KEY` - Postman API key for test automation
@@ -175,6 +188,11 @@ The existing secret names and workflow filename are retained for caller compatib
 - **Pre-installed**: PowerShell Core and MSBuild/.NET Framework targeting packs for Framework builds; .NET 8 SDK setup is performed by the workflow for Core builds
 - **Network access**: Approved GitHub/NuGet HTTPS egress and WinRM TCP `5985` to `SANDBOX-APP`; no SMB, Web Deploy, RDP, or database access is required
 - **WinRM client**: Exact hostname resolution and TrustedHosts entry for `SANDBOX-APP`; Negotiate supplies encrypted messages over the existing HTTP listener
+- **`GH-RUNNER-WIN`**: an enterprise runner (enterprise `surepassid`, runner group `windows-build`, label `windows-build-vm`), replacing the former organization runner `gh-runner-windows`. It runs as NETWORK SERVICE and serves both `SurePassId` and `SurePassID-Marketing` (Product-Documentation only). For `deploy-site` it also has Pandoc 3.11 in `C:\Tools\pandoc-3.11`, Pester 5.7.1 for PowerShell 7 (all users), DNS `10.10.20.1` only, `product-sup-01-ovh.surepassid.com` in WinRM TrustedHosts, and WinRM TCP `5985` egress to `PRODUCT-SUP-01` (`10.10.20.10`). That WinRM path depends on the `runner-winrm-ct-zone` conntrack rules on the Proxmox host; see the [SiteDeployment operations guide](docs/site-deployment-operations.md#install)
+
+### Site Deployment Endpoint
+
+`SurePassID.SiteDeploy` on `PRODUCT-SUP-01` is a JEA `RestrictedRemoteServer` endpoint mapped only to `PRODUCT-SUP-01\github-deploy`. It is installed from [server/](server/) in this repository with `Install-SiteDeployment.ps1`, and exposes `New-SiteUpload`, `Add-SiteUploadChunk`, `Complete-SiteDeployment`, `Remove-SiteUpload`, `Get-SiteBackup` and `Restore-SiteDeployment`. Sites, live folders and protected items come only from the server's site table. Every publish and restore takes a ZIP backup of the whole site folder first and keeps the newest three. For installing, upgrading, changing the site table, adding a site, restoring on the server and rotating the account password, see the [SiteDeployment operations guide](docs/site-deployment-operations.md).
 
 ### Sandbox Deployment Endpoint
 
