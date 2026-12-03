@@ -2,7 +2,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
-$script:ModuleVersion = '1.0.1'
+$script:ModuleVersion = '1.0.2'
 $script:BackupKeepCount = 3
 $script:SiteModes = @('StaticMirror')
 $script:SiteNamePattern = '^[a-z0-9][a-z0-9-]{0,39}$'
@@ -739,9 +739,11 @@ function Get-SiteBackupFiles {
 function Remove-SiteOldBackups {
     param($Definition)
     $removed = [Collections.Generic.List[string]]::new()
-    foreach ($file in @(Get-SiteBackupFiles $Definition | Select-Object -Skip $script:BackupKeepCount)) {
-        Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
-        $removed.Add($file.Name)
+    $backups = @(Get-SiteBackupFiles $Definition)
+    # Index instead of Select-Object -Skip: the restricted session's Select-Object proxy has no -Skip.
+    for ($idx = $script:BackupKeepCount; $idx -lt $backups.Count; $idx++) {
+        Remove-Item -LiteralPath $backups[$idx].FullName -Force -ErrorAction Stop
+        $removed.Add($backups[$idx].Name)
     }
     return , $removed.ToArray()
 }

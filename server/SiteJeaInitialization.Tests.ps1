@@ -76,7 +76,15 @@ try {
     if ($missing.Count) {
         throw "Module calls commands the restricted session does not load: $($missing -join ', ')"
     }
-    Write-Host "PASS every command the module calls ($($external.Count) external) exists in the restricted session."
+    # RestrictedRemoteServer replaces Select-Object, Measure-Object, Get-Command and others with proxy
+    # functions that drop most parameters (no -Skip, -Last, ...), and module code resolves to those proxies.
+    $proxied = @($state.Commands | Where-Object { $_ -is [Management.Automation.Runspaces.SessionStateFunctionEntry] } |
+            ForEach-Object Name)
+    $shadowed = @($external | Where-Object { $_ -in $proxied })
+    if ($shadowed.Count) {
+        throw "Module calls commands the restricted session replaces with limited proxies: $($shadowed -join ', ')"
+    }
+    Write-Host "PASS every command the module calls ($($external.Count) external) exists in the restricted session, unproxied."
     Write-Host 'PASS exact-path import opens a constrained runspace with the six site functions and nothing else administrative.'
     Write-Host 'RESULT: 1 native constrained-runspace initialization test passed; no WinRM, upload or IIS operation.'
 } finally {
