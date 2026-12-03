@@ -183,7 +183,7 @@ try {
         Assert-True (($entries | Sort-Object) -join ',' -ceq 'guides/,guides/big.bin,index.html') "Package entries: $($entries -join ',')"
         $summary = Get-Summary
         Assert-True ($summary -match 'Published' -and $summary -match 'docs_2026-12-02_120000\.zip' -and
-            $summary -match 'Copied 1, updated 1, deleted 0') "Summary: $summary"
+            $summary -match 'Added 1, updated 1, deleted 0' -and $summary -match '<summary>Added \(1\)</summary>') "Summary: $summary"
         Assert-True (@(Get-ChildItem -LiteralPath $env:RUNNER_TEMP).Count -eq 0) 'Local ZIP removed.'
     }
     Test-Case 'dry run asks the endpoint for a plan only' {

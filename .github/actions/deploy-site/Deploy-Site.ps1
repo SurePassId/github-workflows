@@ -388,9 +388,10 @@ function Write-SiteSummary {
         if ($Receipt.PrunedBackups.Count -gt 0) {
             $lines.Add("Old backups removed: $(($Receipt.PrunedBackups | ForEach-Object { '`' + $_ + '`' }) -join ', ').")
         }
-        $lines.Add("Copied $($Receipt.Copied.Count), updated $($Receipt.Updated.Count), deleted $($Receipt.Deleted.Count). Endpoint module $($Receipt.ModuleVersion).")
+        # The endpoint calls new files "Copied"; the summary calls them "Added".
+        $lines.Add("Added $($Receipt.Copied.Count), updated $($Receipt.Updated.Count), deleted $($Receipt.Deleted.Count). Endpoint module $($Receipt.ModuleVersion).")
         $lines.Add('')
-        foreach ($section in @(@('Deleted', $Receipt.Deleted), @('Copied', $Receipt.Copied), @('Updated', $Receipt.Updated))) {
+        foreach ($section in @(@('Deleted', $Receipt.Deleted), @('Added', $Receipt.Copied), @('Updated', $Receipt.Updated))) {
             foreach ($line in (Format-SiteList $section[0] $section[1])) {
                 $lines.Add($line)
             }
