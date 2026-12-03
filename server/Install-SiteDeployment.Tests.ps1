@@ -123,7 +123,8 @@ try {
         [IO.File]::WriteAllText((Join-Path $script:moduleRoot 'RoleCapabilities\SurePassIDSiteDeployer.psrc'),
             "@{ ModulesToImport = @('$oldVersion\SiteDeployment.psd1') }")
         $script:package = Join-Path $PSScriptRoot 'SiteDeployment'
-        $script:newVersion = Join-Path $script:moduleRoot '1.0.1'
+        $script:packageVersion = [string](Import-PowerShellDataFile -LiteralPath (Join-Path $script:package 'SiteDeployment.psd1')).ModuleVersion
+        $script:newVersion = Join-Path $script:moduleRoot $script:packageVersion
     }
     Test-Case 'upgrade installs the new version beside the old one, keeps the installed site table, and swaps the role' {
         New-UpgradeFixture
@@ -133,7 +134,7 @@ try {
         Assert-Test ((Get-Content -LiteralPath (Join-Path $script:newVersion 'SiteTable.psd1') -Raw) -match 'Installed') 'Installed table carried over.'
         Assert-Test ((Test-Path (Join-Path $script:newVersion 'SiteDeployment.psm1')) -and (Test-Path (Join-Path $script:moduleRoot '1.0.0'))) 'Both versions present.'
         $role = Get-Content -LiteralPath (Join-Path $script:moduleRoot 'RoleCapabilities\SurePassIDSiteDeployer.psrc') -Raw
-        Assert-Test ($role -match '\\1\.0\.1\\SiteDeployment\.psd1') 'Role points to the new version.'
+        Assert-Test ($role -match ('\\' + [regex]::Escape($script:packageVersion) + '\\SiteDeployment\.psd1')) 'Role points to the new version.'
         Assert-Test (@(Get-ChildItem -LiteralPath $script:staging -Filter 'SurePassIDSiteDeployer.*.psrc').Count -eq 1) 'Old role saved.'
     }
     Test-Case 'a failed upgrade restores the previous role and removes the new version' {
