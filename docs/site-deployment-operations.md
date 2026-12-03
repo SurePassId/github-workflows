@@ -71,6 +71,12 @@ On the server, in an **elevated, 64-bit Windows PowerShell 5.1** window (`powers
    with no child applications, and enough free space for a backup.
 4. Restart WinRM to activate the endpoint: `Restart-Service WinRM`. Other remote sessions on
    the server disconnect.
+5. If nothing but the runner uses WinRM on the server, disable Windows' built-in rules so only the
+   installer's rule admits connections:
+   `Disable-NetFirewallRule -Name WINRM-HTTP-In-TCP, WINRM-HTTP-In-TCP-PUBLIC`. On a server whose
+   network profile is Public, the second rule otherwise admits the whole local subnet.
+   `Enable-PSRemoting` and `winrm quickconfig` turn them back on. Done on `PRODUCT-SUP-01`
+   on 2026-12-03.
 
 The runner also needs: WinRM TCP 5985 to the server through the network firewall, the
 server's name in its WinRM `TrustedHosts`, and, on the Proxmox host `ns107549`, the
